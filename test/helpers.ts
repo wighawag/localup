@@ -5,7 +5,7 @@ import type {Deps} from '../src/localup.js';
 import type {Env} from '../src/exec.js';
 
 export function tempDir(prefix = 'localup-test-'): string {
-	return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+	return realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
 }
 
 export const DEFAULT_PORTS =
