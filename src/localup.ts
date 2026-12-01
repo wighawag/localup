@@ -1,4 +1,10 @@
-import {existsSync, mkdirSync, readFileSync, rmSync} from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+} from 'node:fs';
 import path from 'node:path';
 import {
 	assertNotReserved,
@@ -69,7 +75,10 @@ const ENV_HEADER = [
 export function findRoot(cwd: string): string {
 	let dir = path.resolve(cwd);
 	for (;;) {
-		if (existsSync(path.join(dir, 'dev', 'ports.env'))) return dir;
+		if (existsSync(path.join(dir, 'dev', 'ports.env'))) {
+			// The real path: one checkout reached through a symlink keeps one hash.
+			return realpathSync.native(dir);
+		}
 		const parent = path.dirname(dir);
 		if (existsSync(path.join(dir, '.git')) || parent === dir) {
 			throw new LocalupError(
@@ -277,11 +286,23 @@ export async function start(
 	const taken = takeLock(checkout, provisional, deps);
 	if (taken === 'live') {
 		const running = checkout.readLock();
+		if (running && running.generation === '') {
+			throw new LocalupError(
+				`another \`localup start\` (pid ${running.pid}) is preparing this checkout; wait for it, or remove ${checkout.lockFile} if it died`,
+			);
+		}
 		if (running && options.mode && running.mode !== options.mode) {
 			throw new LocalupError(
 				`this checkout's stack is running in ${running.mode} mode (session ${running.session}); run \`localup stop\` before starting it in ${options.mode} mode`,
 			);
 		}
+		let current: EnvEntry[] = [];
+		try {
+			current = checkout.readEnv() ?? [];
+		} catch {
+			// An unreadable .localup/env is reported by status; attaching does not need it.
+		}
+		for (const w of strayWarnings(current, deps.env)) deps.err(w);
 		deps.out(
 			`localup: this checkout's stack is running; attaching to session ${running?.session ?? session}`,
 		);
@@ -509,8 +530,14 @@ export async function reset(
 		}
 		checkout.releaseLock();
 	}
+	const wasCurrent = checkout.currentGenerationName() === target.name;
 	rmSync(target.dir, {recursive: true, force: true});
 	deps.out(`localup: deleted persistent generation ${target.name}`);
+	if (wasCurrent) {
+		deps.out(
+			'localup: .localup/env still names the deleted STATE_DIR; run `localup start` before using the stack again',
+		);
+	}
 	return 0;
 }
 

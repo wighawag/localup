@@ -81,11 +81,13 @@ A generation is a directory `.localup/state/<UTC time>/` (e.g. `20261201T083557Z
 }
 ```
 
-- `generation.command`: argv of a command run ONCE when a generation is created, in the checkout root, without a shell, with `<root>/node_modules/.bin` in front of `PATH`, and with `STATE_DIR` and `LOCALUP_MODE` given to that command only. Its stdout must be `KEY=VALUE` lines (the `dev/ports.env` line rules; a value may be any text without quotes, `$`, `#` or leading/trailing spaces). The lines are stored in the generation's `generation.env` and written to `.localup/env`. A non-zero exit or a malformed line aborts `start` and deletes the new directory, so a generation never exists without its variables.
+- `generation.command`: argv of a command run ONCE when a generation is created, in the checkout root, without a shell, with `<root>/node_modules/.bin` in front of `PATH` (so a command from a ROOT dependency is found; one installed only in a workspace package is not, since pnpm links a package's bins into that package's own `node_modules/.bin`), and with `STATE_DIR` and `LOCALUP_MODE` given to that command only. Its stdout must be `KEY=VALUE` lines (the `dev/ports.env` line rules; a value may be any text without quotes, `$`, `#` or leading/trailing spaces). The lines are stored in the generation's `generation.env` and written to `.localup/env`. A non-zero exit or a malformed line aborts `start` and deletes the new directory, so a generation never exists without its variables.
 - `generation.reuseIfExists`: a file, relative to the generation directory, that must exist for a persistent generation to be reused.
 - `modes.<fresh|persistent>.env`: variables written to `.localup/env` in that mode.
 
-Every field is optional; unknown fields are refused. A configured name may not be a port name of `dev/ports.env` or a name localup writes itself (`DEV_SESSION`, `STATE_DIR`).
+Every field is optional; unknown fields are refused. A configured or generated name may not be a port name of `dev/ports.env`, a name localup writes itself (`DEV_SESSION`, `STATE_DIR`), `LOCALUP_MODE` (given to the generation command only, never written to `.localup/env`) or `ENV_EXTRA_FILES` (ldenv's control variable).
+
+The checkout path is written as `STATE_DIR` without quotes, so `start` refuses a checkout whose path contains a quote, `$` or `#`.
 
 ## Environment rules
 

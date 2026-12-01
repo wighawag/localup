@@ -76,9 +76,13 @@ function parseFlags(args: string[], allowed: string[]): Set<string> {
 
 export async function main(argv: string[]): Promise<number> {
 	const [verb, ...rest] = argv;
-	if (!verb || verb === '--help' || verb === '-h' || verb === 'help') {
+	if (!verb) {
+		process.stderr.write(USAGE + '\n');
+		return 1;
+	}
+	if (verb === '--help' || verb === '-h' || verb === 'help') {
 		process.stdout.write(USAGE + '\n');
-		return verb ? 0 : 1;
+		return 0;
 	}
 	const deps = realDeps();
 	switch (verb) {

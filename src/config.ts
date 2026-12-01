@@ -6,6 +6,16 @@ export const MODES: readonly Mode[] = ['fresh', 'persistent'];
 /** Names the core itself writes to `.localup/env`. */
 export const CORE_NAMES: readonly string[] = ['DEV_SESSION', 'STATE_DIR'];
 
+/**
+ * Names a configured or generated variable may not use either: LOCALUP_MODE is
+ * given to the generation command only and never written to `.localup/env`;
+ * ENV_EXTRA_FILES is ldenv's own control variable.
+ */
+export const RESERVED_NAMES: readonly string[] = [
+	'LOCALUP_MODE',
+	'ENV_EXTRA_FILES',
+];
+
 export type LocalupConfig = {
 	generation?: {
 		/** argv of the generation command, run once per new generation. */
@@ -139,6 +149,11 @@ export function assertNotReserved(
 	if (CORE_NAMES.includes(name)) {
 		throw new LocalupError(
 			`${where}: ${name} is set by localup itself; a configured variable cannot set it`,
+		);
+	}
+	if (RESERVED_NAMES.includes(name)) {
+		throw new LocalupError(
+			`${where}: ${name} is reserved (LOCALUP_MODE is never written to .localup/env, ENV_EXTRA_FILES is ldenv's); a configured variable cannot set it`,
 		);
 	}
 }

@@ -140,8 +140,26 @@ function tryListen(port: number, host?: string): Promise<boolean> {
 	});
 }
 
-/** The real probe: a port is free when it can be bound on the loopback and on the unspecified address. */
+function tryListen6(port: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const server = createServer();
+		server.unref();
+		server.once('error', (e: NodeJS.ErrnoException) =>
+			// No IPv6 loopback on this machine: nothing can listen there either.
+			resolve(e.code === 'EADDRNOTAVAIL' || e.code === 'EAFNOSUPPORT'),
+		);
+		server.listen({port, host: '::1', exclusive: true}, () => {
+			server.close(() => resolve(true));
+		});
+	});
+}
+
+/**
+ * The real probe: a port is free when it can be bound on the IPv4 loopback,
+ * the IPv6 loopback and the unspecified address.
+ */
 export const bindProbe: PortProbe = async (port) => {
 	if (!(await tryListen(port, '127.0.0.1'))) return false;
+	if (!(await tryListen6(port))) return false;
 	return tryListen(port);
 };

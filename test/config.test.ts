@@ -66,6 +66,15 @@ describe('dev/localup.json reader', () => {
 		).toThrow(/PORT_RPC is a port name of dev\/ports\.env/);
 	});
 
+	it.each(['LOCALUP_MODE', 'ENV_EXTRA_FILES'])(
+		'refuses the reserved name %s',
+		(name) => {
+			expect(() =>
+				parseConfig({modes: {fresh: {env: {[name]: 'x'}}}}, PORTS),
+			).toThrow(/is reserved/);
+		},
+	);
+
 	it.each(['DEV_SESSION', 'STATE_DIR'])(
 		'refuses a mode variable colliding with the core name %s',
 		(name) => {

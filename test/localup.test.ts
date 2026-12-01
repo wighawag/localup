@@ -3,6 +3,7 @@ import {
 	mkdirSync,
 	readFileSync,
 	readdirSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -57,6 +58,13 @@ describe('the checkout root', () => {
 		const sub = path.join(root, 'contracts', 'src');
 		mkdirSync(sub, {recursive: true});
 		expect(findRoot(sub)).toBe(root);
+	});
+
+	it('is the real path, so a checkout reached through a symlink keeps its hash', () => {
+		const root = makeRepo();
+		const link = path.join(path.dirname(root), 'link');
+		symlinkSync(root, link, process.platform === 'win32' ? 'junction' : 'dir');
+		expect(findRoot(link)).toBe(root);
 	});
 
 	it('is not searched above the repository root', () => {
@@ -189,6 +197,52 @@ describe('localup start', () => {
 		await expect(start({mode: 'persistent'}, again.deps)).rejects.toThrow(
 			/running in fresh mode/,
 		);
+	});
+
+	it('attaches when the lock is kept live by its pid only, and warns about stray values there too', async () => {
+		const root = makeRepo();
+		await start({}, fakeDeps(root).deps);
+		const values = envFile(root);
+		writeFileSync(
+			path.join(root, '.localup', 'lock.json'),
+			JSON.stringify({
+				session: values.DEV_SESSION,
+				mode: 'fresh',
+				ports: {},
+				generation: generations(root)[0],
+				pid: 777,
+				startedAt: '',
+			}),
+		);
+		const {deps, rec} = fakeDeps(root, {
+			livePids: new Set([777]),
+			env: {PORT_RPC: '8545'},
+		});
+		expect(await start({}, deps)).toBe(0);
+		expect(rec.out.join('\n')).toMatch(/attaching/);
+		expect(rec.err.join('\n')).toMatch(/PORT_RPC is set/);
+		expect(generations(root)).toHaveLength(1);
+	});
+
+	it('refuses to attach while another start is still preparing the checkout', async () => {
+		const root = makeRepo();
+		mkdirSync(path.join(root, '.localup'));
+		writeFileSync(
+			path.join(root, '.localup', 'lock.json'),
+			JSON.stringify({
+				session: 's',
+				mode: 'fresh',
+				ports: {},
+				generation: '',
+				pid: 777,
+				startedAt: '',
+			}),
+		);
+		const {deps, rec} = fakeDeps(root, {livePids: new Set([777])});
+		await expect(start({}, deps)).rejects.toThrow(
+			/another `localup start` \(pid 777\) is preparing/,
+		);
+		expect(rec.runs).toEqual([]);
 	});
 
 	it('takes over a dead lock', async () => {
@@ -390,6 +444,16 @@ describe('generations', () => {
 			'a mode variable',
 			() => ({code: 0, stdout: 'DEV_NODE=x\n'}),
 			/also a mode variable/,
+		],
+		[
+			'LOCALUP_MODE',
+			() => ({code: 0, stdout: 'LOCALUP_MODE=x\n'}),
+			/is reserved/,
+		],
+		[
+			'ENV_EXTRA_FILES',
+			() => ({code: 0, stdout: 'ENV_EXTRA_FILES=x\n'}),
+			/is reserved/,
 		],
 	])(
 		'%s aborts start and leaves no generation directory',
@@ -615,6 +679,9 @@ describe('localup reset', () => {
 		const ok = fakeDeps(root, {confirmAnswer: true});
 		expect(await reset({}, ok.deps)).toBe(0);
 		expect(existsSync(dir)).toBe(false);
+		expect(ok.rec.out.join('\n')).toMatch(
+			/run `localup start` before using the stack again/,
+		);
 
 		const next = fakeDeps(root, {startTime: Date.UTC(2026, 11, 5)});
 		await start({}, next.deps);
