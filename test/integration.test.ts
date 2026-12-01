@@ -1,0 +1,268 @@
+/**
+ * The built CLI against a scratch project, with a fake `pnpm` (and a fake
+ * `zellij`) that record what they receive. The allocation range is redirected
+ * to 8620 to 8629 with LOCALUP_PORT_RANGE, so the real 20000 to 39999 block is
+ * never probed. The generation command is a dummy Node script.
+ */
+import {spawnSync} from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {beforeAll, describe, expect, it} from 'vitest';
+import {parseVarsEnv} from '../src/envfile.js';
+import {makeRepo, tempDir} from './helpers.js';
+
+const CLI = path.join(
+	path.dirname(fileURLToPath(import.meta.url)),
+	'..',
+	'dist',
+	'cli.js',
+);
+
+const NEVER_EXPORTED = [
+	'PORT_RPC',
+	'PORT_NODE',
+	'PORT_FAUCET',
+	'DEV_SESSION',
+	'STATE_DIR',
+	'ENV_EXTRA_FILES',
+	'LOCALUP_MODE',
+	'ID',
+];
+
+/** A fake command: a Node script, plus a `.cmd` shim of the npm/pnpm form for Windows. */
+function fakeCommand(bin: string, name: string, script: string): void {
+	const js = path.join(bin, `${name}.mjs`);
+	writeFileSync(js, script);
+	const unix = path.join(bin, name);
+	writeFileSync(
+		unix,
+		`#!/usr/bin/env node\nimport(${JSON.stringify('./' + name + '.mjs')});\n`,
+	);
+	chmodSync(unix, 0o755);
+	writeFileSync(
+		path.join(bin, `${name}.cmd`),
+		`@node "%~dp0\\${name}.mjs" %*\r\n`,
+	);
+}
+
+let root: string;
+let bin: string;
+let log: string;
+let baseEnv: Record<string, string>;
+
+function runCli(args: string[], cwd = root) {
+	const result = spawnSync(process.execPath, [CLI, ...args], {
+		cwd,
+		env: baseEnv,
+		encoding: 'utf8',
+		timeout: 20000,
+	});
+	return {code: result.status, stdout: result.stdout, stderr: result.stderr};
+}
+
+function pnpmCalls(): {
+	argv: string[];
+	cwd: string;
+	env: Record<string, string>;
+}[] {
+	if (!existsSync(log)) return [];
+	return readFileSync(log, 'utf8')
+		.trim()
+		.split('\n')
+		.map((l) => JSON.parse(l));
+}
+
+function envFile(): Record<string, string> {
+	const entries = parseVarsEnv(
+		readFileSync(path.join(root, '.localup', 'env'), 'utf8'),
+		'env',
+	);
+	return Object.fromEntries(entries.map((e) => [e.name, e.value]));
+}
+
+beforeAll(() => {
+	if (!existsSync(CLI))
+		throw new Error(
+			`${CLI} missing: run \`pnpm build\` first (\`pnpm test\` does)`,
+		);
+	root = makeRepo({
+		name: 'fixture-project',
+		folder: 'main',
+		config: {
+			generation: {command: ['node', 'dev/gen.mjs']},
+			modes: {persistent: {env: {DEV_NODE: 'persistent-node'}}},
+		},
+	});
+	mkdirSync(path.join(root, 'contracts'));
+	// The dummy generation command: ID=<counter>, and a record of what it received.
+	writeFileSync(
+		path.join(root, 'dev', 'gen.mjs'),
+		[
+			"import {appendFileSync, existsSync, readFileSync, writeFileSync} from 'node:fs';",
+			"const counter = existsSync('dev/.counter') ? Number(readFileSync('dev/.counter', 'utf8')) + 1 : 1;",
+			"writeFileSync('dev/.counter', String(counter));",
+			"appendFileSync('dev/.gen-log', JSON.stringify({STATE_DIR: process.env.STATE_DIR, LOCALUP_MODE: process.env.LOCALUP_MODE}) + '\\n');",
+			'console.log(`ID=${counter}`);',
+		].join('\n'),
+	);
+	writeFileSync(
+		path.join(root, 'print-env.mjs'),
+		'console.log(JSON.stringify(process.env));\n',
+	);
+
+	bin = tempDir('localup-bin-');
+	log = path.join(bin, 'pnpm-calls.jsonl');
+	fakeCommand(
+		bin,
+		'pnpm',
+		[
+			"import {appendFileSync} from 'node:fs';",
+			'appendFileSync(process.env.FAKE_PNPM_LOG, JSON.stringify({argv: process.argv.slice(2), cwd: process.cwd(), env: process.env}) + "\\n");',
+		].join('\n'),
+	);
+	fakeCommand(bin, 'zellij', '// no session is running\n');
+
+	const env: Record<string, string> = {};
+	for (const [k, v] of Object.entries(process.env)) {
+		if (v !== undefined && !NEVER_EXPORTED.includes(k) && k !== 'DEV_NODE')
+			env[k] = v;
+	}
+	const pathKey =
+		Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+	env[pathKey] = [bin, path.dirname(process.execPath), env[pathKey] ?? ''].join(
+		path.delimiter,
+	);
+	env.FAKE_PNPM_LOG = log;
+	env.LOCALUP_PORT_RANGE = '8620-8629';
+	baseEnv = env;
+});
+
+describe('localup CLI on a scratch project with a fake pnpm', () => {
+	it('start writes .localup/env and runs `pnpm start` without exporting a single value', () => {
+		const result = runCli(['start']);
+		expect(result.stderr).toBe('');
+		expect(result.code).toBe(0);
+
+		const calls = pnpmCalls();
+		expect(calls).toHaveLength(1);
+		expect(calls[0].argv).toEqual(['start']);
+		expect(calls[0].cwd).toBe(root);
+		for (const name of NEVER_EXPORTED)
+			expect(calls[0].env[name]).toBeUndefined();
+
+		const values = envFile();
+		for (const name of ['PORT_RPC', 'PORT_NODE', 'PORT_FAUCET']) {
+			const port = Number(values[name]);
+			expect(port).toBeGreaterThanOrEqual(8620);
+			expect(port).toBeLessThanOrEqual(8629);
+		}
+		expect(values.DEV_SESSION).toMatch(/^fixture-project-main-[0-9a-f]{4}$/);
+		expect(values.ID).toBe('1');
+		expect(values.DEV_NODE).toBeUndefined();
+
+		const gen = readFileSync(path.join(root, 'dev', '.gen-log'), 'utf8')
+			.trim()
+			.split('\n')
+			.map((l) => JSON.parse(l));
+		expect(gen).toEqual([{STATE_DIR: values.STATE_DIR, LOCALUP_MODE: 'fresh'}]);
+		// The lock was released: the (fake) session is not running after pnpm start returned.
+		expect(existsSync(path.join(root, '.localup', 'lock.json'))).toBe(false);
+	});
+
+	it('run hands the values to its command, from any folder of the checkout', () => {
+		const values = envFile();
+		const result = runCli(
+			['run', '--', 'node', path.join(root, 'print-env.mjs')],
+			path.join(root, 'contracts'),
+		);
+		expect(result.code).toBe(0);
+		const childEnv = JSON.parse(result.stdout);
+		for (const name of [
+			'PORT_RPC',
+			'PORT_NODE',
+			'PORT_FAUCET',
+			'DEV_SESSION',
+			'STATE_DIR',
+			'ID',
+		]) {
+			expect(childEnv[name]).toBe(values[name]);
+		}
+		expect(childEnv.ENV_EXTRA_FILES).toBeUndefined();
+		expect(childEnv.LOCALUP_MODE).toBeUndefined();
+	});
+
+	it('run propagates the exit code of its command', () => {
+		const result = runCli(['run', '--', 'node', '-e', 'process.exit(5)']);
+		expect(result.code).toBe(5);
+	});
+
+	it('env prints the values in dotenv form, status reports them', () => {
+		const env = runCli(['env']);
+		expect(env.code).toBe(0);
+		expect(env.stdout).toMatch(/^PORT_RPC=86[2-9]\d$/m);
+		expect(env.stdout).not.toMatch(/export/);
+		const status = runCli(['status']);
+		expect(status.code).toBe(0);
+		expect(status.stdout).toMatch(/mode: fresh/);
+		expect(status.stdout).toMatch(/not running/);
+	});
+
+	it('status warns about a stray process value', () => {
+		const result = spawnSync(process.execPath, [CLI, 'status'], {
+			cwd: root,
+			env: {...baseEnv, PORT_RPC: '8545'},
+			encoding: 'utf8',
+			timeout: 20000,
+		});
+		expect(result.status).toBe(0);
+		expect(result.stderr).toMatch(
+			/PORT_RPC is set in this process environment to "8545"/,
+		);
+	});
+
+	it('a persistent start makes a persistent generation with its mode variables, still exporting nothing', () => {
+		const result = runCli(['start', '--persistent']);
+		expect(result.code).toBe(0);
+		const values = envFile();
+		expect(values.ID).toBe('2');
+		expect(values.DEV_NODE).toBe('persistent-node');
+		const calls = pnpmCalls();
+		for (const name of [...NEVER_EXPORTED, 'DEV_NODE'])
+			expect(calls[1].env[name]).toBeUndefined();
+		const again = runCli(['start']);
+		expect(again.code).toBe(0);
+		expect(envFile().ID).toBe('2');
+		expect(envFile().STATE_DIR).toBe(values.STATE_DIR);
+	});
+
+	it('stop runs `pnpm stop` without the values', () => {
+		const before = pnpmCalls().length;
+		const result = runCli(['stop']);
+		expect(result.code).toBe(0);
+		const call = pnpmCalls()[before];
+		expect(call.argv).toEqual(['stop']);
+		for (const name of NEVER_EXPORTED) expect(call.env[name]).toBeUndefined();
+	});
+
+	it('clean keeps the current and persistent generations; clean --all --yes removes .localup/', () => {
+		expect(runCli(['clean']).code).toBe(0);
+		expect(runCli(['clean', '--all']).code).toBe(1); // not a terminal, no --yes
+		expect(existsSync(path.join(root, '.localup'))).toBe(true);
+		expect(runCli(['clean', '--all', '--yes']).code).toBe(0);
+		expect(existsSync(path.join(root, '.localup'))).toBe(false);
+	});
+
+	it('refuses an unknown verb or option', () => {
+		expect(runCli(['launch']).code).toBe(1);
+		expect(runCli(['start', '--forever']).stderr).toMatch(
+			/unknown option --forever/,
+		);
+	});
+});
