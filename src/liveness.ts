@@ -69,12 +69,12 @@ export function parseBootTime(procStat: string): number | undefined {
 	return m ? Number(m[1]) : undefined;
 }
 
-/** `ps -o lstart=` output (C locale, e.g. `Thu Dec  3 16:13:10 2026`, local time) in ms since the epoch. */
+/** `ps -o lstart=` output (C locale, UTC, e.g. `Thu Dec  3 16:13:10 2026`) in ms since the epoch. */
 export function parseLstart(text: string): number | undefined {
 	const trimmed = text.trim().replace(/\s+/g, ' ');
 	if (!/^\w{3} \w{3} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(trimmed))
 		return undefined;
-	const t = Date.parse(trimmed);
+	const t = Date.parse(`${trimmed} GMT`);
 	return Number.isNaN(t) ? undefined : t;
 }
 
@@ -122,7 +122,8 @@ function psStart(pid: number): ProcessStart | undefined {
 	const result = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
 		encoding: 'utf8',
 		timeout: 5000,
-		env: {...process.env, LC_ALL: 'C'},
+		// C locale and UTC: the same text for one process whoever reads it.
+		env: {...process.env, LC_ALL: 'C', TZ: 'UTC'},
 		stdio: ['ignore', 'pipe', 'ignore'],
 	});
 	if (result.error || result.status !== 0 || typeof result.stdout !== 'string')

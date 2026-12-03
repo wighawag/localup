@@ -86,7 +86,7 @@ describe('lock pid liveness', () => {
 
 	it('reads ps lstart output', () => {
 		expect(parseLstart('Thu Dec  3 16:13:10 2026\n')).toBe(
-			new Date(2026, 11, 3, 16, 13, 10).getTime(),
+			Date.UTC(2026, 11, 3, 16, 13, 10),
 		);
 		expect(parseLstart('')).toBeUndefined();
 		expect(parseLstart('STARTED\n')).toBeUndefined();
