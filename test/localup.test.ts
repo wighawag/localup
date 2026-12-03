@@ -265,9 +265,69 @@ describe('localup start', () => {
 		expect(generations(root)).toHaveLength(1);
 	});
 
-	it('takes over a lock whose pid was reused by a process started after the lock', async () => {
+	it('records when its own process started in the lock', async () => {
+		const root = makeRepo();
+		let lockDuringRun: unknown;
+		const {deps} = fakeDeps(root, {
+			pidStarts: new Map([[4242, {id: 'boot:1234', time: 0}]]),
+			onRun: () => {
+				lockDuringRun = JSON.parse(
+					readFileSync(path.join(root, '.localup', 'lock.json'), 'utf8'),
+				);
+			},
+		});
+		await start({}, deps);
+		expect(lockDuringRun).toMatchObject({pid: 4242, pidStart: 'boot:1234'});
+	});
+
+	it('takes over a lock whose pid now belongs to another process; attaches while it is the same one', async () => {
 		const root = makeRepo();
 		mkdirSync(path.join(root, '.localup'));
+		const lockFile = path.join(root, '.localup', 'lock.json');
+		const lock = {
+			session: 'gone',
+			mode: 'fresh',
+			ports: {},
+			generation: 'x',
+			pid: 777,
+			startedAt: '2026-12-01T08:00:00.000Z',
+			pidStart: 'boot:100',
+		};
+		writeFileSync(lockFile, JSON.stringify(lock));
+		// pid 777 is alive, but it is another process than the one the lock recorded, though it
+		// started before startedAt: the identity decides, not the clock.
+		const reused = fakeDeps(root, {
+			livePids: new Set([777]),
+			pidStarts: new Map([
+				[777, {id: 'boot:99', time: Date.UTC(2026, 11, 1, 7, 0, 0)}],
+			]),
+		});
+		expect(status(reused.deps)).toBe(0);
+		expect(reused.rec.out.join('\n')).toMatch(/lock: pid 777 .*stale/);
+		await start({}, reused.deps);
+		expect(reused.rec.out.join('\n')).not.toMatch(/attaching/);
+		expect(generations(root)).toHaveLength(1);
+
+		// The recorded process, though the wall clock now puts its start after startedAt (a clock
+		// step): the identity decides, so start attaches.
+		writeFileSync(
+			lockFile,
+			JSON.stringify({...lock, generation: generations(root)[0]}),
+		);
+		const own = fakeDeps(root, {
+			livePids: new Set([777]),
+			pidStarts: new Map([
+				[777, {id: 'boot:100', time: Date.UTC(2026, 11, 1, 9, 0, 0)}],
+			]),
+		});
+		await start({}, own.deps);
+		expect(own.rec.out.join('\n')).toMatch(/attaching/);
+	});
+
+	it('matches a lock without pidStart (localup 0.1.1) on its startedAt', async () => {
+		const root = makeRepo();
+		mkdirSync(path.join(root, '.localup'));
+		const lockFile = path.join(root, '.localup', 'lock.json');
 		const lock = {
 			session: 'gone',
 			mode: 'fresh',
@@ -276,30 +336,26 @@ describe('localup start', () => {
 			pid: 777,
 			startedAt: '2026-12-01T08:00:00.000Z',
 		};
-		writeFileSync(
-			path.join(root, '.localup', 'lock.json'),
-			JSON.stringify(lock),
-		);
+		writeFileSync(lockFile, JSON.stringify(lock));
 		// pid 777 is alive, but its process started an hour after the lock was taken.
 		const reused = fakeDeps(root, {
 			livePids: new Set([777]),
-			pidStartTimes: new Map([[777, Date.UTC(2026, 11, 1, 9, 0, 0)]]),
+			pidStarts: new Map([
+				[777, {id: 'b:1', time: Date.UTC(2026, 11, 1, 9, 0, 0)}],
+			]),
 		});
-		const {deps, rec} = reused;
-		expect(status(deps)).toBe(0);
-		expect(rec.out.join('\n')).toMatch(/lock: pid 777 .*stale/);
-		await start({}, deps);
-		expect(rec.out.join('\n')).not.toMatch(/attaching/);
-		expect(generations(root)).toHaveLength(1);
+		await start({}, reused.deps);
+		expect(reused.rec.out.join('\n')).not.toMatch(/attaching/);
 
-		// The same pid, started before the lock: the lock's own process, so start attaches.
 		writeFileSync(
-			path.join(root, '.localup', 'lock.json'),
+			lockFile,
 			JSON.stringify({...lock, generation: generations(root)[0]}),
 		);
 		const own = fakeDeps(root, {
 			livePids: new Set([777]),
-			pidStartTimes: new Map([[777, Date.UTC(2026, 11, 1, 7, 59, 0)]]),
+			pidStarts: new Map([
+				[777, {id: 'b:1', time: Date.UTC(2026, 11, 1, 7, 59, 0)}],
+			]),
 		});
 		await start({}, own.deps);
 		expect(own.rec.out.join('\n')).toMatch(/attaching/);

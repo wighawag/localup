@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import type {Deps} from '../src/localup.js';
 import type {Env, RunResult} from '../src/exec.js';
-import {lockPidAlive} from '../src/liveness.js';
+import {lockPidAlive, type ProcessStart} from '../src/liveness.js';
 
 export function tempDir(prefix = 'localup-test-'): string {
 	return realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
@@ -60,8 +60,8 @@ export type FakeOptions = {
 	taken?: Set<number>;
 	liveSessions?: Set<string>;
 	livePids?: Set<number>;
-	/** When each live pid started (ms since the epoch); unknown when absent. */
-	pidStartTimes?: Map<number, number>;
+	/** When each pid started; unknown when absent. */
+	pidStarts?: Map<number, ProcessStart>;
 	pid?: number;
 	/** Generation command result; default prints ID=<n> with a counter. */
 	generate?: (argv: string[], env: Env) => {code: number; stdout: string};
@@ -100,11 +100,12 @@ export function fakeDeps(
 			return !taken.has(port);
 		},
 		sessionAlive: (s) => options.liveSessions?.has(s) ?? false,
-		pidAlive: (p, startedAt) =>
-			lockPidAlive(p, startedAt, {
+		pidAlive: (lock) =>
+			lockPidAlive(lock, {
 				alive: (q) => options.livePids?.has(q) ?? false,
-				startTime: (q) => options.pidStartTimes?.get(q),
+				start: (q) => options.pidStarts?.get(q),
 			}),
+		pidStart: (q) => options.pidStarts?.get(q)?.id,
 		run: async (argv, o) => {
 			rec.runs.push({argv: [...argv], cwd: o.cwd, env: {...o.env}});
 			const code = options.onRun?.([...argv]);

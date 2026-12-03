@@ -52,7 +52,9 @@ export {
 } from './localup.js';
 export {
 	lockPidAlive,
-	processStartTime,
+	processStart,
 	systemLockPidAlive,
+	type LockOwner,
 	type PidProbe,
+	type ProcessStart,
 } from './liveness.js';

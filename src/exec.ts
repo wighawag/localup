@@ -248,6 +248,14 @@ export function exitAs(status: number | NodeJS.Signals): void {
 		process.exitCode = status;
 		return;
 	}
+	// Adding then removing a listener puts the signal back to its default disposition, even one
+	// Node starts with ignored (SIGPIPE, SIGXFSZ). SIGKILL and SIGSTOP take no listener (and are
+	// never ignored), so adding one throws.
+	try {
+		process.on(status, () => {});
+	} catch {
+		// Nothing to undo.
+	}
 	process.removeAllListeners(status);
 	// Where the signal is not delivered at once, exit as a shell reports a death by signal.
 	process.exitCode = 128 + (osConstants.signals[status] ?? 0);
@@ -262,6 +270,7 @@ export function exitAs(status: number | NodeJS.Signals): void {
 export function canReplaceProcess(): boolean {
 	return process.platform !== 'win32' && typeof process.execve === 'function';
 }
+
 /** Waits until everything written to stdout and stderr so far is flushed. */
 function flushOutput(): Promise<void> {
 	const flush = (stream: NodeJS.WriteStream) =>

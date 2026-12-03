@@ -321,7 +321,7 @@ describe('localup CLI on a scratch project with a fake pnpm', () => {
 	});
 
 	it.skipIf(process.platform !== 'linux')(
-		'start takes over a lock whose pid now belongs to a process started after the lock',
+		'start takes over a lock whose pid now belongs to another process',
 		() => {
 			const lockFile = path.join(root, '.localup', 'lock.json');
 			const sleeper = spawn(
@@ -330,29 +330,39 @@ describe('localup CLI on a scratch project with a fake pnpm', () => {
 				{stdio: 'ignore'},
 			);
 			try {
-				const generation = readdirSync(
-					path.join(root, '.localup', 'state'),
-				).sort()[0];
-				writeFileSync(
-					lockFile,
-					JSON.stringify({
-						session: envFile().DEV_SESSION,
-						mode: 'fresh',
-						ports: {},
-						generation,
-						pid: sleeper.pid,
-						startedAt: new Date(Date.now() - 3_600_000).toISOString(),
-					}),
-				);
-				const status = runCli(['status']);
-				expect(status.stdout).toMatch(
-					new RegExp(`lock: pid ${sleeper.pid} .*stale`),
-				);
-				const result = runCli(['start']);
-				expect(result.code).toBe(0);
-				expect(result.stdout).not.toMatch(/attaching/);
-				expect(result.stdout).toMatch(/generation/);
-				expect(JSON.parse(readFileSync(lockFile, 'utf8')).pid).toBe(result.pid);
+				// A localup 0.1.1 lock (started before the sleeper), then a lock recording another process.
+				for (const extra of [{}, {pidStart: 'another process'}]) {
+					const generation = readdirSync(
+						path.join(root, '.localup', 'state'),
+					).sort()[0];
+					writeFileSync(
+						lockFile,
+						JSON.stringify({
+							session: envFile().DEV_SESSION,
+							mode: 'fresh',
+							ports: {},
+							generation,
+							pid: sleeper.pid,
+							startedAt: new Date(Date.now() - 3_600_000).toISOString(),
+							...extra,
+						}),
+					);
+					const status = runCli(['status']);
+					expect(status.stdout).toMatch(
+						new RegExp(`lock: pid ${sleeper.pid} .*stale`),
+					);
+					const result = runCli(['start']);
+					expect(result.code).toBe(0);
+					expect(result.stdout).not.toMatch(/attaching/);
+					expect(result.stdout).toMatch(/generation/);
+					if (EXEC_REPLACES) {
+						const lock = JSON.parse(readFileSync(lockFile, 'utf8'));
+						expect(lock.pid).toBe(result.pid);
+						expect(typeof lock.pidStart).toBe('string');
+					} else {
+						expect(existsSync(lockFile)).toBe(false);
+					}
+				}
 			} finally {
 				sleeper.kill('SIGKILL');
 			}
@@ -392,6 +402,14 @@ function childRunner(dir: string, command: string[]): string {
 	return runner;
 }
 
+function killGroup(pid: number): void {
+	try {
+		process.kill(-pid, 'SIGKILL');
+	} catch {
+		// Already gone.
+	}
+}
+
 const until = async (pred: () => boolean) => {
 	for (let i = 0; i < 100 && !pred(); i++)
 		await new Promise((r) => setTimeout(r, 50));
@@ -414,8 +432,10 @@ describe.skipIf(process.platform === 'win32')(
 				].join('\n'),
 			);
 			const runner = childRunner(dir, [process.execPath, command]);
+			// Its own process group, so the cleanup below reaches the command too.
 			const child = spawn(process.execPath, [runner], {
 				cwd: dir,
+				detached: true,
 				stdio: ['ignore', 'pipe', 'inherit'],
 			});
 			let out = '';
@@ -437,7 +457,7 @@ describe.skipIf(process.platform === 'win32')(
 				expect(readFileSync(marker, 'utf8')).toBe('SIGTERM');
 				expect(out).toMatch(/done \{"code":1,"signal":"SIGKILL"\}/);
 			} finally {
-				child.kill('SIGKILL');
+				killGroup(child.pid!);
 			}
 		});
 
@@ -466,12 +486,20 @@ describe.skipIf(process.platform === 'win32')(
 				expect(await exited).toBe('SIGINT');
 				expect(out).toMatch(/done \{"code":1,"signal":"SIGINT"\}/);
 			} finally {
-				try {
-					process.kill(-child.pid!, 'SIGKILL');
-				} catch {
-					// Already gone.
-				}
+				killGroup(child.pid!);
 			}
+		});
+
+		it('dies of SIGPIPE too, though Node starts with it ignored', () => {
+			const dir = tempDir('localup-child-');
+			const runner = childRunner(dir, ['sh', '-c', 'kill -PIPE $$']);
+			const result = spawnSync(process.execPath, [runner], {
+				cwd: dir,
+				encoding: 'utf8',
+				timeout: 20000,
+			});
+			expect(result.stdout).toMatch(/done \{"code":1,"signal":"SIGPIPE"\}/);
+			expect(result.signal).toBe('SIGPIPE');
 		});
 
 		it('exits with the exit code of its command', () => {

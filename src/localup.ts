@@ -21,6 +21,7 @@ import {
 	type EnvEntry,
 } from './envfile.js';
 import {withPathPrefix, type Env, type RunResult} from './exec.js';
+import type {LockOwner} from './liveness.js';
 import {allocatePorts, type PortProbe, type PortRange} from './ports.js';
 import {sessionName} from './session.js';
 import {
@@ -45,10 +46,13 @@ export type Deps = {
 	isPortFree: PortProbe;
 	sessionAlive: (session: string) => boolean;
 	/**
-	 * True while the process a lock names runs: its pid is alive and that process did not start
-	 * after the lock's `startedAt` (a reused pid does not keep a dead lock alive).
+	 * True while the process a lock names runs: its pid is alive and it is the same process (its
+	 * start matches the lock's `pidStart`, or for an older lock did not come after `startedAt`), so
+	 * a reused pid does not keep a dead lock alive.
 	 */
-	pidAlive: (pid: number, startedAt: string) => boolean;
+	pidAlive: (lock: LockOwner) => boolean;
+	/** An identity of when process `pid` started, written to the lock; undefined where unknown. */
+	pidStart: (pid: number) => string | undefined;
 	/** Runs a command attached to the terminal. */
 	run: (
 		argv: readonly string[],
@@ -133,9 +137,7 @@ export function checkoutSession(root: string): string {
 }
 
 function isLive(lock: Lock, deps: Deps): boolean {
-	return (
-		deps.sessionAlive(lock.session) || deps.pidAlive(lock.pid, lock.startedAt)
-	);
+	return deps.sessionAlive(lock.session) || deps.pidAlive(lock);
 }
 
 /** Warnings for every name localup writes that the process env sets to another value. */
@@ -307,6 +309,7 @@ export async function start(
 		generation: '',
 		pid: deps.pid,
 		startedAt: deps.now().toISOString(),
+		pidStart: deps.pidStart(deps.pid),
 	};
 	const taken = takeLock(checkout, provisional, deps);
 	if (taken === 'live') {

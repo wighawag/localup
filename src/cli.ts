@@ -8,7 +8,7 @@ import {
 	runInherit,
 	zellijSessions,
 } from './exec.js';
-import {systemLockPidAlive} from './liveness.js';
+import {processStart, systemLockPidAlive} from './liveness.js';
 import * as localup from './localup.js';
 import {bindProbe, DEFAULT_PORT_RANGE, parsePortRange} from './ports.js';
 
@@ -53,6 +53,7 @@ function realDeps(): localup.Deps {
 		isPortFree: bindProbe,
 		sessionAlive: (session) => zellijSessions(env).includes(session),
 		pidAlive: systemLockPidAlive,
+		pidStart: (pid) => processStart(pid)?.id,
 		run: runInherit,
 		handOver,
 		capture: runCapture,

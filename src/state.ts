@@ -115,7 +115,8 @@ export class Checkout {
 		if (
 			!raw ||
 			typeof raw.pid !== 'number' ||
-			typeof raw.session !== 'string'
+			typeof raw.session !== 'string' ||
+			(raw.pidStart !== undefined && typeof raw.pidStart !== 'string')
 		) {
 			return undefined;
 		}
@@ -208,6 +209,11 @@ export type Lock = {
 	generation: string;
 	pid: number;
 	startedAt: string;
+	/**
+	 * When the process `pid` names started (Linux: boot id and start ticks; macOS: `ps` start
+	 * time), so a reused pid is told apart; absent on Windows and in a localup 0.1.1 lock.
+	 */
+	pidStart?: string;
 };
 
 /** Generation names are `YYYYMMDDTHHMMSSZ` with an optional `-<n>` suffix. */
