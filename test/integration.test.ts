@@ -211,6 +211,22 @@ describe('localup CLI on a scratch project with a fake pnpm', () => {
 	});
 
 	it.skipIf(process.platform !== 'linux')(
+		'a replaced command gets a blocking stdout, though localup used the pipe',
+		() => {
+			const result = runCli([
+				'run',
+				'--',
+				'sh',
+				'-c',
+				'grep flags /proc/self/fdinfo/1',
+			]);
+			expect(result.code).toBe(0);
+			const flags = parseInt(/flags:\s+(\d+)/.exec(result.stdout)![1], 8);
+			expect(flags & 0o4000).toBe(0); // O_NONBLOCK
+		},
+	);
+
+	it.skipIf(process.platform !== 'linux')(
 		"a replaced command gets the default SIGPIPE and SIGXFSZ dispositions, not Node's ignored ones",
 		() => {
 			const result = runCli([

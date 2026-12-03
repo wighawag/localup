@@ -49,13 +49,13 @@ Every command is run without a shell (Windows included: an npm/pnpm `.cmd` shim 
 
 `.localup/` at the checkout root, with its own `.gitignore` of `*`, so no repository needs an ignore entry:
 
-| File                  | Content                                                                                                                                                                                       |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `env`                 | dotenv lines, no references: one per name of `dev/ports.env` with its allocated port, `DEV_SESSION`, `STATE_DIR` (absolute), the current mode's variables, the current generation's variables |
-| `ports.json`          | the allocation, reused while free                                                                                                                                                             |
-| `mode`                | `fresh` or `persistent`                                                                                                                                                                       |
-| `state/<generation>/` | one directory per generation                                                                                                                                                                  |
-| `lock.json`           | `{session, mode, ports, generation, pid, startedAt}` while a stack runs                                                                                                                       |
+| File                  | Content                                                                                                                                                                                                     |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env`                 | dotenv lines, no references: one per name of `dev/ports.env` with its allocated port, `DEV_SESSION`, `STATE_DIR` (absolute), the current mode's variables, the current generation's variables               |
+| `ports.json`          | the allocation, reused while free                                                                                                                                                                           |
+| `mode`                | `fresh` or `persistent`                                                                                                                                                                                     |
+| `state/<generation>/` | one directory per generation                                                                                                                                                                                |
+| `lock.json`           | `{session, mode, ports, generation, pid, startedAt}` while a stack runs; on Linux and macOS it stays after the stack has stopped (localup became `pnpm start`), and the next start takes the dead lock over |
 
 ## Ports, session, lock
 

@@ -1,5 +1,11 @@
 import {spawn, spawnSync} from 'node:child_process';
-import {existsSync, readFileSync, statSync} from 'node:fs';
+import {
+	accessSync,
+	constants,
+	existsSync,
+	readFileSync,
+	statSync,
+} from 'node:fs';
 import path from 'node:path';
 import {LocalupError} from './envfile.js';
 
@@ -15,6 +21,15 @@ function pathKey(env: Env, platform: NodeJS.Platform): string {
 function isFile(p: string): boolean {
 	try {
 		return statSync(p).isFile();
+	} catch {
+		return false;
+	}
+}
+
+function isExecutable(p: string): boolean {
+	try {
+		accessSync(p, constants.X_OK);
+		return true;
 	} catch {
 		return false;
 	}
@@ -52,7 +67,11 @@ export function which(
 				!/\.[A-Za-z0-9]+$/.test(command)
 			)
 				continue;
-			if (isFile(candidate)) return candidate;
+			if (
+				isFile(candidate) &&
+				(platform === 'win32' || isExecutable(candidate))
+			)
+				return candidate;
 		}
 	}
 	return undefined;
@@ -196,9 +215,21 @@ export async function handOver(
 	const [command, ...args] = argv;
 	if (!command) throw new LocalupError('no command given');
 	if (canReplaceProcess()) {
+		// From the command's folder, so a relative PATH entry resolves as it will for the command.
+		process.chdir(options.cwd);
 		const file = which(command, options.env, process.platform, options.cwd);
 		if (file) {
 			await flushOutput();
+			// Node puts a stdout or stderr PIPE in non-blocking mode once it has used it, and that flag
+			// belongs to the open file, so it would survive execve: a command writing to a full pipe
+			// would then get EAGAIN. Put both back to blocking (a terminal and a file already are).
+			for (const stream of [process.stdout, process.stderr]) {
+				(
+					stream as unknown as {
+						_handle?: {setBlocking?: (b: boolean) => unknown};
+					}
+				)._handle?.setBlocking?.(true);
+			}
 			// Node starts with SIGPIPE and SIGXFSZ ignored, and an ignored signal
 			// stays ignored across execve: adding then removing a listener puts
 			// them back to their default for the command.
@@ -210,7 +241,6 @@ export async function handOver(
 			const env: Record<string, string> = {};
 			for (const [k, v] of Object.entries(options.env))
 				if (v !== undefined) env[k] = v;
-			process.chdir(options.cwd);
 			process.execve!(file, [command, ...args], env);
 		}
 	}
