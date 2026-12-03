@@ -50,6 +50,15 @@ export type Deps = {
 		argv: readonly string[],
 		options: {cwd: string; env: Env},
 	) => Promise<RunResult>;
+	/**
+	 * Hands the process over to a command for good (`pnpm start`, `run`'s
+	 * command): replaces this process where the platform allows it (never
+	 * returns then), else runs it like `run`.
+	 */
+	handOver: (
+		argv: readonly string[],
+		options: {cwd: string; env: Env},
+	) => Promise<RunResult>;
 	/** Runs a command and captures its stdout (the generation command). */
 	capture: (
 		argv: readonly string[],
@@ -65,7 +74,7 @@ export const STATE_SIZE_WARNING = 512 * 1024 * 1024;
 
 const ENV_HEADER = [
 	'Written by `localup start`; rewritten on every start, do not edit.',
-	'Loaded by ldenv through ENV_EXTRA_FILES. Never export these values into a shell.',
+	'Loaded by ldenv through LDENV_EXTRA_FILES. Never export these values into a shell.',
 ].join('\n');
 
 /**
@@ -307,7 +316,10 @@ export async function start(
 			`localup: this checkout's stack is running; attaching to session ${running?.session ?? session}`,
 		);
 		return (
-			await deps.run(['pnpm', 'start'], {cwd: checkout.root, env: deps.env})
+			await deps.handOver(['pnpm', 'start'], {
+				cwd: checkout.root,
+				env: deps.env,
+			})
 		).code;
 	}
 
@@ -363,7 +375,10 @@ export async function start(
 
 	// The values reach the stack through .localup/env only: pnpm start gets
 	// this process's environment unchanged (never exported, decision 10).
-	const result = await deps.run(['pnpm', 'start'], {
+	// Where localup BECOMES pnpm start (Linux, macOS) the lock keeps naming this
+	// pid, alive as long as pnpm start runs; once dead, the next start takes the
+	// lock over. Elsewhere localup waits and releases it below.
+	const result = await deps.handOver(['pnpm', 'start'], {
 		cwd: checkout.root,
 		env: deps.env,
 	});
@@ -386,7 +401,7 @@ export async function stop(deps: Deps): Promise<number> {
 	return result.code;
 }
 
-/** `dev/ports.env` then `.localup/env`, the later winning: what ldenv's ENV_EXTRA_FILES gives a package. */
+/** `dev/ports.env` then `.localup/env`, the later winning: what ldenv's LDENV_EXTRA_FILES gives a package. */
 export function resolvedFileValues(loaded: Loaded): EnvEntry[] {
 	const values = new Map<string, string>();
 	for (const {name, port} of loaded.ports) values.set(name, String(port));
@@ -406,7 +421,7 @@ export async function run(
 	for (const {name, value} of resolvedFileValues(loaded)) fileEnv[name] = value;
 	// The process env still ranks highest (present, even empty), as with ldenv.
 	const env: Env = {...fileEnv, ...deps.env};
-	const result = await deps.run(argv, {cwd: deps.cwd, env});
+	const result = await deps.handOver(argv, {cwd: deps.cwd, env});
 	return result.code;
 }
 

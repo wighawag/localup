@@ -455,6 +455,11 @@ describe('generations', () => {
 			() => ({code: 0, stdout: 'ENV_EXTRA_FILES=x\n'}),
 			/is reserved/,
 		],
+		[
+			'LDENV_EXTRA_FILES',
+			() => ({code: 0, stdout: 'LDENV_EXTRA_FILES=x\n'}),
+			/is reserved/,
+		],
 	])(
 		'%s aborts start and leaves no generation directory',
 		async (_label, generate, error) => {

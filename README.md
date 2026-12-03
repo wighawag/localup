@@ -18,12 +18,14 @@ PORT_WEB=5173
 
 Format rules (so `localup` and [ldenv](https://github.com/wighawag/ldenv) always agree): only `NAME=<integer>` lines, blank lines and `#` comments; no quotes, no `export`, no references (`$`), no inline comments; a name appears once. `localup` refuses a file that breaks them.
 
-Each package loads both files through ldenv (0.7.0 or later), the generated one second so it overrides the committed defaults:
+Each package loads both files through [ldenv](https://github.com/wighawag/ldenv) 0.8 or later, the generated one second so it overrides the committed defaults:
 
 ```
 # <package>/.env
-ENV_EXTRA_FILES=../dev/ports.env,../.localup/env
+LDENV_EXTRA_FILES=../dev/ports.env,../.localup/env
 ```
+
+(ldenv 0.7 named this declaration `ENV_EXTRA_FILES`; 0.8 refuses that name in a file.)
 
 Without `localup`, `.localup/env` is missing and ignored, so `dev/ports.env`'s values apply. The root script that starts the session reads `DEV_SESSION` from `.localup/env` (falling back to the package name) without exporting anything.
 
@@ -40,6 +42,8 @@ Without `localup`, `.localup/env` is missing and ignored, so `dev/ports.env`'s v
 | `localup clean [--all] [--yes]`           | Deletes every generation except the current one and the last persistent one. `--all` removes `.localup/` entirely after a confirmation (refused while the stack runs).                                                                                                                                                                                             |
 
 Every command is run without a shell (Windows included: an npm/pnpm `.cmd` shim is resolved to its JavaScript entry and run with Node).
+
+`start` and `run` hand the process over to their command: on Linux and macOS (Node 22.15 or later) localup REPLACES itself with `pnpm start` or `run`'s command (`process.execve`, the same pid), so nothing of localup stays in memory while a stack runs, and signals reach the command directly. The lock then names that pid; once it has exited, the next `start` takes the dead lock over. On Windows (or an older Node) localup runs the command as a child, waits for it, and releases the lock when the session is gone.
 
 ## What it writes
 
@@ -85,7 +89,7 @@ A generation is a directory `.localup/state/<UTC time>/` (e.g. `20261201T083557Z
 - `generation.reuseIfExists`: a file, relative to the generation directory, that must exist for a persistent generation to be reused.
 - `modes.<fresh|persistent>.env`: variables written to `.localup/env` in that mode.
 
-Every field is optional; unknown fields are refused. A configured or generated name may not be a port name of `dev/ports.env`, a name localup writes itself (`DEV_SESSION`, `STATE_DIR`), `LOCALUP_MODE` (given to the generation command only, never written to `.localup/env`) or `ENV_EXTRA_FILES` (ldenv's control variable).
+Every field is optional; unknown fields are refused. A configured or generated name may not be a port name of `dev/ports.env`, a name localup writes itself (`DEV_SESSION`, `STATE_DIR`), `LOCALUP_MODE` (given to the generation command only, never written to `.localup/env`) or one of ldenv's control variables (`LDENV_EXTRA_FILES` and every other `LDENV_*` name, and ldenv 0.7's `ENV_EXTRA_FILES`).
 
 The checkout path is written as `STATE_DIR` without quotes, so `start` refuses a checkout whose path contains a quote, `$` or `#`.
 

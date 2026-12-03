@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {createInterface} from 'node:readline/promises';
 import {LocalupError} from './envfile.js';
-import {runCapture, runInherit, zellijSessions} from './exec.js';
+import {handOver, runCapture, runInherit, zellijSessions} from './exec.js';
 import * as localup from './localup.js';
 import {bindProbe, DEFAULT_PORT_RANGE, parsePortRange} from './ports.js';
 
@@ -56,6 +56,7 @@ function realDeps(): localup.Deps {
 		sessionAlive: (session) => zellijSessions(env).includes(session),
 		pidAlive,
 		run: runInherit,
+		handOver,
 		capture: runCapture,
 		confirm,
 		out: (line) => process.stdout.write(line + '\n'),

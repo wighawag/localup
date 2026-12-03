@@ -167,6 +167,56 @@ export function runInherit(
 	});
 }
 
+/** True where {@link handOver} replaces this process: Linux and macOS, Node >= 22.15. */
+export function canReplaceProcess(): boolean {
+	return process.platform !== 'win32' && typeof process.execve === 'function';
+}
+
+/** Waits until everything written to stdout and stderr so far is flushed. */
+function flushOutput(): Promise<void> {
+	const flush = (stream: NodeJS.WriteStream) =>
+		new Promise<void>((resolve) => stream.write('', () => resolve()));
+	return Promise.all([flush(process.stdout), flush(process.stderr)]).then(
+		() => undefined,
+	);
+}
+
+/**
+ * Hands this process over to a command for good. Where the platform allows it
+ * (see {@link canReplaceProcess}) the command REPLACES this Node process
+ * (`process.execve`: same pid, nothing of localup left in memory, signals go
+ * straight to the command) and this function never returns. Elsewhere
+ * (Windows, older Node, a command not found on PATH) it runs the command as a
+ * child with {@link runInherit} and resolves with its exit status.
+ */
+export async function handOver(
+	argv: readonly string[],
+	options: {cwd: string; env: Env},
+): Promise<RunResult> {
+	const [command, ...args] = argv;
+	if (!command) throw new LocalupError('no command given');
+	if (canReplaceProcess()) {
+		const file = which(command, options.env, process.platform, options.cwd);
+		if (file) {
+			await flushOutput();
+			// Node starts with SIGPIPE and SIGXFSZ ignored, and an ignored signal
+			// stays ignored across execve: adding then removing a listener puts
+			// them back to their default for the command.
+			const noop = () => {};
+			for (const signal of ['SIGPIPE', 'SIGXFSZ'] as const) {
+				process.on(signal, noop);
+				process.off(signal, noop);
+			}
+			const env: Record<string, string> = {};
+			for (const [k, v] of Object.entries(options.env))
+				if (v !== undefined) env[k] = v;
+			process.chdir(options.cwd);
+			process.execve!(file, [command, ...args], env);
+		}
+	}
+	return runInherit(argv, options);
+}
+
 /** Runs a command and captures its stdout; stderr goes to this terminal. */
 export function runCapture(
 	argv: readonly string[],

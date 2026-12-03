@@ -25,6 +25,10 @@ const CLI = path.join(
 	'cli.js',
 );
 
+/** localup exec-replaces itself with `pnpm start` and `run`'s command (Linux, macOS, Node >= 22.15). */
+const EXEC_REPLACES =
+	process.platform !== 'win32' && typeof process.execve === 'function';
+
 const NEVER_EXPORTED = [
 	'PORT_RPC',
 	'PORT_NODE',
@@ -32,6 +36,7 @@ const NEVER_EXPORTED = [
 	'DEV_SESSION',
 	'STATE_DIR',
 	'ENV_EXTRA_FILES',
+	'LDENV_EXTRA_FILES',
 	'LOCALUP_MODE',
 	'ID',
 ];
@@ -64,13 +69,19 @@ function runCli(args: string[], cwd = root) {
 		encoding: 'utf8',
 		timeout: 20000,
 	});
-	return {code: result.status, stdout: result.stdout, stderr: result.stderr};
+	return {
+		code: result.status,
+		stdout: result.stdout,
+		stderr: result.stderr,
+		pid: result.pid,
+	};
 }
 
 function pnpmCalls(): {
 	argv: string[];
 	cwd: string;
 	env: Record<string, string>;
+	pid: number;
 }[] {
 	if (!existsSync(log)) return [];
 	return readFileSync(log, 'utf8')
@@ -124,7 +135,7 @@ beforeAll(() => {
 		'pnpm',
 		[
 			"import {appendFileSync} from 'node:fs';",
-			'appendFileSync(process.env.FAKE_PNPM_LOG, JSON.stringify({argv: process.argv.slice(2), cwd: process.cwd(), env: process.env}) + "\\n");',
+			'appendFileSync(process.env.FAKE_PNPM_LOG, JSON.stringify({argv: process.argv.slice(2), cwd: process.cwd(), env: process.env, pid: process.pid}) + "\\n");',
 		].join('\n'),
 	);
 	fakeCommand(bin, 'zellij', '// no session is running\n');
@@ -172,9 +183,50 @@ describe('localup CLI on a scratch project with a fake pnpm', () => {
 			.split('\n')
 			.map((l) => JSON.parse(l));
 		expect(gen).toEqual([{STATE_DIR: values.STATE_DIR, LOCALUP_MODE: 'fresh'}]);
-		// The lock was released: the (fake) session is not running after pnpm start returned.
-		expect(existsSync(path.join(root, '.localup', 'lock.json'))).toBe(false);
+		const lockFile = path.join(root, '.localup', 'lock.json');
+		if (EXEC_REPLACES) {
+			// localup BECAME `pnpm start` (same pid, nothing of localup left in
+			// memory): the lock names that pid, dead now, so the next start takes
+			// it over.
+			expect(calls[0].pid).toBe(result.pid);
+			expect(JSON.parse(readFileSync(lockFile, 'utf8')).pid).toBe(result.pid);
+		} else {
+			// localup waited for pnpm start, then released the lock: the (fake)
+			// session is not running after pnpm start returned.
+			expect(existsSync(lockFile)).toBe(false);
+		}
 	});
+
+	it('run replaces itself with its command where the platform allows it', () => {
+		const result = runCli([
+			'run',
+			'--',
+			'node',
+			'-e',
+			'console.log(process.pid)',
+		]);
+		expect(result.code).toBe(0);
+		if (EXEC_REPLACES) expect(Number(result.stdout.trim())).toBe(result.pid);
+		else expect(Number(result.stdout.trim())).not.toBe(result.pid);
+	});
+
+	it.skipIf(process.platform !== 'linux')(
+		"a replaced command gets the default SIGPIPE and SIGXFSZ dispositions, not Node's ignored ones",
+		() => {
+			const result = runCli([
+				'run',
+				'--',
+				'sh',
+				'-c',
+				'grep SigIgn /proc/self/status',
+			]);
+			expect(result.code).toBe(0);
+			const mask = BigInt('0x' + result.stdout.trim().split(/\s+/)[1]);
+			const bit = (signal: number) => (mask >> BigInt(signal - 1)) & 1n;
+			expect(bit(13)).toBe(0n); // SIGPIPE
+			expect(bit(25)).toBe(0n); // SIGXFSZ
+		},
+	);
 
 	it('run hands the values to its command, from any folder of the checkout', () => {
 		const values = envFile();

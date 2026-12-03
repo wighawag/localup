@@ -10,6 +10,7 @@ export {
 export {
 	parseConfig,
 	CORE_NAMES,
+	isReservedName,
 	MODES,
 	type LocalupConfig,
 	type Mode,
@@ -26,7 +27,13 @@ export {
 	type StoredPorts,
 } from './ports.js';
 export {sessionName} from './session.js';
-export {resolveCommand, shimTarget, which} from './exec.js';
+export {
+	canReplaceProcess,
+	handOver,
+	resolveCommand,
+	shimTarget,
+	which,
+} from './exec.js';
 export {
 	clean,
 	env,

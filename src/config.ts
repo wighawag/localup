@@ -9,12 +9,21 @@ export const CORE_NAMES: readonly string[] = ['DEV_SESSION', 'STATE_DIR'];
 /**
  * Names a configured or generated variable may not use either: LOCALUP_MODE is
  * given to the generation command only and never written to `.localup/env`;
- * ENV_EXTRA_FILES is ldenv's own control variable.
+ * LDENV_EXTRA_FILES (ldenv 0.8+), every other `LDENV_*` name and
+ * ENV_EXTRA_FILES (ldenv 0.7) are ldenv's own control variables.
  */
 export const RESERVED_NAMES: readonly string[] = [
 	'LOCALUP_MODE',
+	'LDENV_EXTRA_FILES',
 	'ENV_EXTRA_FILES',
 ];
+
+/** Every name with this prefix is ldenv's. */
+export const RESERVED_PREFIX = 'LDENV_';
+
+export function isReservedName(name: string): boolean {
+	return RESERVED_NAMES.includes(name) || name.startsWith(RESERVED_PREFIX);
+}
 
 export type LocalupConfig = {
 	generation?: {
@@ -151,9 +160,9 @@ export function assertNotReserved(
 			`${where}: ${name} is set by localup itself; a configured variable cannot set it`,
 		);
 	}
-	if (RESERVED_NAMES.includes(name)) {
+	if (isReservedName(name)) {
 		throw new LocalupError(
-			`${where}: ${name} is reserved (LOCALUP_MODE is never written to .localup/env, ENV_EXTRA_FILES is ldenv's); a configured variable cannot set it`,
+			`${where}: ${name} is reserved (LOCALUP_MODE is never written to .localup/env; LDENV_* names and ENV_EXTRA_FILES are ldenv's); a configured variable cannot set it`,
 		);
 	}
 }

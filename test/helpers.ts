@@ -103,6 +103,11 @@ export function fakeDeps(
 			const code = options.onRun?.([...argv]);
 			return {code: typeof code === 'number' ? code : 0};
 		},
+		handOver: async (argv, o) => {
+			rec.runs.push({argv: [...argv], cwd: o.cwd, env: {...o.env}});
+			const code = options.onRun?.([...argv]);
+			return {code: typeof code === 'number' ? code : 0};
+		},
 		capture: async (argv, o) => {
 			rec.captures.push({argv: [...argv], cwd: o.cwd, env: {...o.env}});
 			if (options.generate) return options.generate([...argv], o.env);
