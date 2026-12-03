@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	statSync,
 } from 'node:fs';
+import {constants as osConstants} from 'node:os';
 import path from 'node:path';
 import {LocalupError} from './envfile.js';
 
@@ -151,7 +152,10 @@ export function withPathPrefix(
 
 export type RunResult = {code: number; signal?: NodeJS.Signals};
 
-/** Runs a command attached to this terminal; resolves with its exit status. */
+/**
+ * Runs a command attached to this terminal and resolves with its exit status (`pnpm stop`, from
+ * `stop` and `reset`). Ctrl-C reaches the child from the terminal; localup only waits for it.
+ */
 export function runInherit(
 	argv: readonly string[],
 	options: {cwd: string; env: Env},
@@ -186,11 +190,78 @@ export function runInherit(
 	});
 }
 
+/**
+ * Runs a command as a child for {@link handOver} (Windows, or Node older than 22.15) and resolves
+ * with its status. The child stays in this process group: the terminal delivers Ctrl-C (and, on
+ * POSIX, a hangup; on Windows, Ctrl-Break) to the whole group, the child included, so localup only
+ * waits those out; it forwards SIGTERM, which is sent to it alone. Its handlers are removed once
+ * the child has exited, so {@link exitAs} can die of the child's signal.
+ */
+export function runAsChild(
+	argv: readonly string[],
+	options: {cwd: string; env: Env},
+): Promise<RunResult> {
+	const {file, args} = resolveCommand(argv, {
+		env: options.env,
+		cwd: options.cwd,
+	});
+	return new Promise((resolve, reject) => {
+		const child = spawn(file, args, {
+			cwd: options.cwd,
+			env: options.env as NodeJS.ProcessEnv,
+			stdio: 'inherit',
+		});
+		const wait = () => {};
+		const forward = () => child.kill('SIGTERM');
+		const waited: NodeJS.Signals[] =
+			process.platform === 'win32'
+				? ['SIGINT', 'SIGBREAK']
+				: ['SIGINT', 'SIGHUP'];
+		for (const s of waited) process.on(s, wait);
+		if (process.platform !== 'win32') process.on('SIGTERM', forward);
+		const cleanup = () => {
+			for (const s of waited) process.off(s, wait);
+			process.off('SIGTERM', forward);
+		};
+		child.once('error', (err) => {
+			cleanup();
+			const e = err as NodeJS.ErrnoException;
+			reject(
+				e.code === 'ENOENT'
+					? new LocalupError(`command not found: ${argv[0]}`)
+					: err,
+			);
+		});
+		child.once('exit', (code, signal) => {
+			cleanup();
+			resolve({code: code ?? 1, signal: signal ?? undefined});
+		});
+	});
+}
+
+/**
+ * Ends this process as a command it ran ended: with its exit code, or by the same signal when it
+ * died of one (so a parent sees what the command saw), after removing every handler of that signal.
+ */
+export function exitAs(status: number | NodeJS.Signals): void {
+	if (typeof status === 'number') {
+		process.exitCode = status;
+		return;
+	}
+	process.removeAllListeners(status);
+	// Where the signal is not delivered at once, exit as a shell reports a death by signal.
+	process.exitCode = 128 + (osConstants.signals[status] ?? 0);
+	try {
+		process.kill(process.pid, status);
+	} catch {
+		// Not a signal this platform can send: the exit code above stands.
+	}
+}
+
 /** True where {@link handOver} replaces this process: Linux and macOS, Node >= 22.15. */
 export function canReplaceProcess(): boolean {
 	return process.platform !== 'win32' && typeof process.execve === 'function';
 }
-
 /** Waits until everything written to stdout and stderr so far is flushed. */
 function flushOutput(): Promise<void> {
 	const flush = (stream: NodeJS.WriteStream) =>
@@ -206,15 +277,17 @@ function flushOutput(): Promise<void> {
  * (`process.execve`: same pid, nothing of localup left in memory, signals go
  * straight to the command) and this function never returns. Elsewhere
  * (Windows, older Node, a command not found on PATH) it runs the command as a
- * child with {@link runInherit} and resolves with its exit status.
+ * child with {@link runAsChild} and resolves with its status; the caller ends
+ * with {@link exitAs}. `replace: false` forces the child path (tests).
  */
 export async function handOver(
 	argv: readonly string[],
 	options: {cwd: string; env: Env},
+	replace = canReplaceProcess(),
 ): Promise<RunResult> {
 	const [command, ...args] = argv;
 	if (!command) throw new LocalupError('no command given');
-	if (canReplaceProcess()) {
+	if (replace) {
 		// From the command's folder, so a relative PATH entry resolves as it will for the command.
 		process.chdir(options.cwd);
 		const file = which(command, options.env, process.platform, options.cwd);
@@ -244,7 +317,7 @@ export async function handOver(
 			process.execve!(file, [command, ...args], env);
 		}
 	}
-	return runInherit(argv, options);
+	return runAsChild(argv, options);
 }
 
 /** Runs a command and captures its stdout; stderr goes to this terminal. */

@@ -2,7 +2,8 @@ import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import type {Deps} from '../src/localup.js';
-import type {Env} from '../src/exec.js';
+import type {Env, RunResult} from '../src/exec.js';
+import {lockPidAlive} from '../src/liveness.js';
 
 export function tempDir(prefix = 'localup-test-'): string {
 	return realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
@@ -59,12 +60,14 @@ export type FakeOptions = {
 	taken?: Set<number>;
 	liveSessions?: Set<string>;
 	livePids?: Set<number>;
+	/** When each live pid started (ms since the epoch); unknown when absent. */
+	pidStartTimes?: Map<number, number>;
 	pid?: number;
 	/** Generation command result; default prints ID=<n> with a counter. */
 	generate?: (argv: string[], env: Env) => {code: number; stdout: string};
 	confirmAnswer?: boolean;
 	/** Called on each `run` (pnpm start, pnpm stop, ...). */
-	onRun?: (argv: string[]) => number | void;
+	onRun?: (argv: string[]) => number | RunResult | void;
 	startTime?: number;
 	range?: {min: number; max: number};
 };
@@ -97,16 +100,22 @@ export function fakeDeps(
 			return !taken.has(port);
 		},
 		sessionAlive: (s) => options.liveSessions?.has(s) ?? false,
-		pidAlive: (p) => options.livePids?.has(p) ?? false,
+		pidAlive: (p, startedAt) =>
+			lockPidAlive(p, startedAt, {
+				alive: (q) => options.livePids?.has(q) ?? false,
+				startTime: (q) => options.pidStartTimes?.get(q),
+			}),
 		run: async (argv, o) => {
 			rec.runs.push({argv: [...argv], cwd: o.cwd, env: {...o.env}});
 			const code = options.onRun?.([...argv]);
+			if (typeof code === 'object') return code;
 			return {code: typeof code === 'number' ? code : 0};
 		},
 		handOver: async (argv, o) => {
 			rec.runs.push({argv: [...argv], cwd: o.cwd, env: {...o.env}});
-			const code = options.onRun?.([...argv]);
-			return {code: typeof code === 'number' ? code : 0};
+			const result = options.onRun?.([...argv]);
+			if (typeof result === 'object') return result;
+			return {code: typeof result === 'number' ? result : 0};
 		},
 		capture: async (argv, o) => {
 			rec.captures.push({argv: [...argv], cwd: o.cwd, env: {...o.env}});

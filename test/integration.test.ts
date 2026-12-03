@@ -4,11 +4,12 @@
  * to 8620 to 8629 with LOCALUP_PORT_RANGE, so the real 20000 to 39999 block is
  * never probed. The generation command is a dummy Node script.
  */
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	writeFileSync,
 } from 'node:fs';
@@ -319,6 +320,45 @@ describe('localup CLI on a scratch project with a fake pnpm', () => {
 		for (const name of NEVER_EXPORTED) expect(call.env[name]).toBeUndefined();
 	});
 
+	it.skipIf(process.platform !== 'linux')(
+		'start takes over a lock whose pid now belongs to a process started after the lock',
+		() => {
+			const lockFile = path.join(root, '.localup', 'lock.json');
+			const sleeper = spawn(
+				process.execPath,
+				['-e', 'setTimeout(() => {}, 20000)'],
+				{stdio: 'ignore'},
+			);
+			try {
+				const generation = readdirSync(
+					path.join(root, '.localup', 'state'),
+				).sort()[0];
+				writeFileSync(
+					lockFile,
+					JSON.stringify({
+						session: envFile().DEV_SESSION,
+						mode: 'fresh',
+						ports: {},
+						generation,
+						pid: sleeper.pid,
+						startedAt: new Date(Date.now() - 3_600_000).toISOString(),
+					}),
+				);
+				const status = runCli(['status']);
+				expect(status.stdout).toMatch(
+					new RegExp(`lock: pid ${sleeper.pid} .*stale`),
+				);
+				const result = runCli(['start']);
+				expect(result.code).toBe(0);
+				expect(result.stdout).not.toMatch(/attaching/);
+				expect(result.stdout).toMatch(/generation/);
+				expect(JSON.parse(readFileSync(lockFile, 'utf8')).pid).toBe(result.pid);
+			} finally {
+				sleeper.kill('SIGKILL');
+			}
+		},
+	);
+
 	it('clean keeps the current and persistent generations; clean --all --yes removes .localup/', () => {
 		expect(runCli(['clean']).code).toBe(0);
 		expect(runCli(['clean', '--all']).code).toBe(1); // not a terminal, no --yes
@@ -334,3 +374,120 @@ describe('localup CLI on a scratch project with a fake pnpm', () => {
 		);
 	});
 });
+
+const EXEC_JS = path.join(path.dirname(CLI), 'exec.js');
+
+/** A Node script that runs a command through localup's child path, as on Windows or an older Node. */
+function childRunner(dir: string, command: string[]): string {
+	const runner = path.join(dir, 'runner.mjs');
+	writeFileSync(
+		runner,
+		[
+			`import {exitAs, handOver} from ${JSON.stringify(EXEC_JS)};`,
+			`const r = await handOver(${JSON.stringify(command)}, {cwd: process.cwd(), env: process.env}, false);`,
+			"process.stdout.write('done ' + JSON.stringify(r) + '\\n');",
+			'exitAs(r.signal ?? r.code);',
+		].join('\n'),
+	);
+	return runner;
+}
+
+const until = async (pred: () => boolean) => {
+	for (let i = 0; i < 100 && !pred(); i++)
+		await new Promise((r) => setTimeout(r, 50));
+};
+
+describe.skipIf(process.platform === 'win32')(
+	'the child path of `start` and `run` (Windows, older Node)',
+	() => {
+		it('waits out SIGHUP and SIGINT sent to localup, forwards SIGTERM, and dies of the signal its command died of', async () => {
+			const dir = tempDir('localup-child-');
+			const marker = path.join(dir, 'command-got');
+			const command = path.join(dir, 'command.mjs');
+			writeFileSync(
+				command,
+				[
+					"import {writeFileSync} from 'node:fs';",
+					`process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(marker)}, 'SIGTERM'); process.kill(process.pid, 'SIGKILL'); });`,
+					"process.stdout.write('ready\\n');",
+					'setInterval(() => {}, 1000);',
+				].join('\n'),
+			);
+			const runner = childRunner(dir, [process.execPath, command]);
+			const child = spawn(process.execPath, [runner], {
+				cwd: dir,
+				stdio: ['ignore', 'pipe', 'inherit'],
+			});
+			let out = '';
+			child.stdout.setEncoding('utf8');
+			child.stdout.on('data', (d: string) => (out += d));
+			const exited = new Promise<NodeJS.Signals | null>((resolve) =>
+				child.once('exit', (_code, signal) => resolve(signal)),
+			);
+			try {
+				await until(() => out.includes('ready'));
+				child.kill('SIGHUP');
+				child.kill('SIGINT');
+				await new Promise((r) => setTimeout(r, 300));
+				expect(child.exitCode).toBeNull();
+				expect(child.signalCode).toBeNull();
+				expect(existsSync(marker)).toBe(false);
+				child.kill('SIGTERM');
+				expect(await exited).toBe('SIGKILL');
+				expect(readFileSync(marker, 'utf8')).toBe('SIGTERM');
+				expect(out).toMatch(/done \{"code":1,"signal":"SIGKILL"\}/);
+			} finally {
+				child.kill('SIGKILL');
+			}
+		});
+
+		it('on Ctrl-C (SIGINT to the whole group) the command dies of it, and so does localup', async () => {
+			const dir = tempDir('localup-child-');
+			const command = path.join(dir, 'command.mjs');
+			writeFileSync(
+				command,
+				"process.stdout.write('ready\\n');\nsetInterval(() => {}, 1000);\n",
+			);
+			const runner = childRunner(dir, [process.execPath, command]);
+			const child = spawn(process.execPath, [runner], {
+				cwd: dir,
+				detached: true,
+				stdio: ['ignore', 'pipe', 'inherit'],
+			});
+			let out = '';
+			child.stdout.setEncoding('utf8');
+			child.stdout.on('data', (d: string) => (out += d));
+			const exited = new Promise<NodeJS.Signals | null>((resolve) =>
+				child.once('exit', (_code, signal) => resolve(signal)),
+			);
+			try {
+				await until(() => out.includes('ready'));
+				process.kill(-child.pid!, 'SIGINT');
+				expect(await exited).toBe('SIGINT');
+				expect(out).toMatch(/done \{"code":1,"signal":"SIGINT"\}/);
+			} finally {
+				try {
+					process.kill(-child.pid!, 'SIGKILL');
+				} catch {
+					// Already gone.
+				}
+			}
+		});
+
+		it('exits with the exit code of its command', () => {
+			const dir = tempDir('localup-child-');
+			const runner = childRunner(dir, [
+				process.execPath,
+				'-e',
+				'process.exit(3)',
+			]);
+			const result = spawnSync(process.execPath, [runner], {
+				cwd: dir,
+				encoding: 'utf8',
+				timeout: 20000,
+			});
+			expect(result.status).toBe(3);
+			expect(result.stdout).toMatch(/done \{"code":3\}/);
+		});
+	},
+);

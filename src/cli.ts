@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 import {createInterface} from 'node:readline/promises';
 import {LocalupError} from './envfile.js';
-import {handOver, runCapture, runInherit, zellijSessions} from './exec.js';
+import {
+	exitAs,
+	handOver,
+	runCapture,
+	runInherit,
+	zellijSessions,
+} from './exec.js';
+import {systemLockPidAlive} from './liveness.js';
 import * as localup from './localup.js';
 import {bindProbe, DEFAULT_PORT_RANGE, parsePortRange} from './ports.js';
 
@@ -18,15 +25,6 @@ const USAGE = `usage: localup <verb> [options]
 
 The values are never exported into your shell: they reach processes through .localup/env.
 Environment: LOCALUP_PORT_RANGE=MIN-MAX overrides the allocation range (default ${DEFAULT_PORT_RANGE.min}-${DEFAULT_PORT_RANGE.max}).`;
-
-function pidAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (e) {
-		return (e as NodeJS.ErrnoException).code === 'EPERM';
-	}
-}
 
 async function confirm(question: string): Promise<boolean> {
 	if (!process.stdin.isTTY) {
@@ -54,7 +52,7 @@ function realDeps(): localup.Deps {
 			: DEFAULT_PORT_RANGE,
 		isPortFree: bindProbe,
 		sessionAlive: (session) => zellijSessions(env).includes(session),
-		pidAlive,
+		pidAlive: systemLockPidAlive,
 		run: runInherit,
 		handOver,
 		capture: runCapture,
@@ -75,7 +73,7 @@ function parseFlags(args: string[], allowed: string[]): Set<string> {
 	return flags;
 }
 
-export async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<localup.ExitStatus> {
 	const [verb, ...rest] = argv;
 	if (!verb) {
 		process.stderr.write(USAGE + '\n');
@@ -129,9 +127,7 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 main(process.argv.slice(2)).then(
-	(code) => {
-		process.exitCode = code;
-	},
+	(status) => exitAs(status),
 	(e) => {
 		if (e instanceof LocalupError) {
 			process.stderr.write(`localup: ${e.message}\n`);

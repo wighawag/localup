@@ -44,7 +44,11 @@ export type Deps = {
 	portRange: PortRange;
 	isPortFree: PortProbe;
 	sessionAlive: (session: string) => boolean;
-	pidAlive: (pid: number) => boolean;
+	/**
+	 * True while the process a lock names runs: its pid is alive and that process did not start
+	 * after the lock's `startedAt` (a reused pid does not keep a dead lock alive).
+	 */
+	pidAlive: (pid: number, startedAt: string) => boolean;
 	/** Runs a command attached to the terminal. */
 	run: (
 		argv: readonly string[],
@@ -129,7 +133,9 @@ export function checkoutSession(root: string): string {
 }
 
 function isLive(lock: Lock, deps: Deps): boolean {
-	return deps.sessionAlive(lock.session) || deps.pidAlive(lock.pid);
+	return (
+		deps.sessionAlive(lock.session) || deps.pidAlive(lock.pid, lock.startedAt)
+	);
 }
 
 /** Warnings for every name localup writes that the process env sets to another value. */
@@ -269,10 +275,20 @@ function takeLock(checkout: Checkout, lock: Lock, deps: Deps): Lock | 'live' {
 
 export type StartOptions = {mode?: Mode};
 
+/**
+ * How a verb that handed the process over ends: an exit code, or the signal its command died of
+ * (localup then dies of it too, see `exitAs` in `src/exec.ts`).
+ */
+export type ExitStatus = number | NodeJS.Signals;
+
+function exitStatus(result: RunResult): ExitStatus {
+	return result.signal ?? result.code;
+}
+
 export async function start(
 	options: StartOptions,
 	deps: Deps,
-): Promise<number> {
+): Promise<ExitStatus> {
 	const loaded = load(deps);
 	const {checkout, portNames, config} = loaded;
 	const session = checkoutSession(checkout.root);
@@ -315,12 +331,12 @@ export async function start(
 		deps.out(
 			`localup: this checkout's stack is running; attaching to session ${running?.session ?? session}`,
 		);
-		return (
+		return exitStatus(
 			await deps.handOver(['pnpm', 'start'], {
 				cwd: checkout.root,
 				env: deps.env,
-			})
-		).code;
+			}),
+		);
 	}
 
 	let lock: Lock;
@@ -386,7 +402,7 @@ export async function start(
 		const current = checkout.readLock();
 		if (current && current.pid === deps.pid) checkout.releaseLock();
 	}
-	return result.code;
+	return exitStatus(result);
 }
 
 export async function stop(deps: Deps): Promise<number> {
@@ -413,7 +429,7 @@ export function resolvedFileValues(loaded: Loaded): EnvEntry[] {
 export async function run(
 	argv: readonly string[],
 	deps: Deps,
-): Promise<number> {
+): Promise<ExitStatus> {
 	if (argv.length === 0)
 		throw new LocalupError('usage: localup run -- <command> [args...]');
 	const loaded = load(deps);
@@ -421,8 +437,7 @@ export async function run(
 	for (const {name, value} of resolvedFileValues(loaded)) fileEnv[name] = value;
 	// The process env still ranks highest (present, even empty), as with ldenv.
 	const env: Env = {...fileEnv, ...deps.env};
-	const result = await deps.handOver(argv, {cwd: deps.cwd, env});
-	return result.code;
+	return exitStatus(await deps.handOver(argv, {cwd: deps.cwd, env}));
 }
 
 export function env(deps: Deps): number {

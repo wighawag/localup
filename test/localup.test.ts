@@ -265,6 +265,46 @@ describe('localup start', () => {
 		expect(generations(root)).toHaveLength(1);
 	});
 
+	it('takes over a lock whose pid was reused by a process started after the lock', async () => {
+		const root = makeRepo();
+		mkdirSync(path.join(root, '.localup'));
+		const lock = {
+			session: 'gone',
+			mode: 'fresh',
+			ports: {},
+			generation: 'x',
+			pid: 777,
+			startedAt: '2026-12-01T08:00:00.000Z',
+		};
+		writeFileSync(
+			path.join(root, '.localup', 'lock.json'),
+			JSON.stringify(lock),
+		);
+		// pid 777 is alive, but its process started an hour after the lock was taken.
+		const reused = fakeDeps(root, {
+			livePids: new Set([777]),
+			pidStartTimes: new Map([[777, Date.UTC(2026, 11, 1, 9, 0, 0)]]),
+		});
+		const {deps, rec} = reused;
+		expect(status(deps)).toBe(0);
+		expect(rec.out.join('\n')).toMatch(/lock: pid 777 .*stale/);
+		await start({}, deps);
+		expect(rec.out.join('\n')).not.toMatch(/attaching/);
+		expect(generations(root)).toHaveLength(1);
+
+		// The same pid, started before the lock: the lock's own process, so start attaches.
+		writeFileSync(
+			path.join(root, '.localup', 'lock.json'),
+			JSON.stringify({...lock, generation: generations(root)[0]}),
+		);
+		const own = fakeDeps(root, {
+			livePids: new Set([777]),
+			pidStartTimes: new Map([[777, Date.UTC(2026, 11, 1, 7, 59, 0)]]),
+		});
+		await start({}, own.deps);
+		expect(own.rec.out.join('\n')).toMatch(/attaching/);
+	});
+
 	it('reuses the stored ports while free and moves them when one is taken', async () => {
 		const root = makeRepo();
 		await start({}, fakeDeps(root).deps);
@@ -556,6 +596,26 @@ describe('stray process values', () => {
 		expect(text).toMatch(/ID is set/);
 		expect(text).toMatch(/DEV_SESSION is set/);
 		expect(rec.runs[0].env).toEqual(strayEnv);
+	});
+});
+
+describe('a command that dies of a signal', () => {
+	it('start (as a child) releases the lock and reports the signal, so localup dies of it too', async () => {
+		const root = makeRepo();
+		const {deps} = fakeDeps(root, {
+			onRun: () => ({code: 1, signal: 'SIGINT'}),
+		});
+		expect(await start({}, deps)).toBe('SIGINT');
+		expect(existsSync(path.join(root, '.localup', 'lock.json'))).toBe(false);
+	});
+
+	it('run reports the signal its command died of', async () => {
+		const root = makeRepo();
+		await start({}, fakeDeps(root).deps);
+		const {deps} = fakeDeps(root, {
+			onRun: () => ({code: 1, signal: 'SIGTERM'}),
+		});
+		expect(await run(['x'], deps)).toBe('SIGTERM');
 	});
 });
 

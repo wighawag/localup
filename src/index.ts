@@ -29,7 +29,9 @@ export {
 export {sessionName} from './session.js';
 export {
 	canReplaceProcess,
+	exitAs,
 	handOver,
+	runAsChild,
 	resolveCommand,
 	shimTarget,
 	which,
@@ -46,4 +48,11 @@ export {
 	stop,
 	strayWarnings,
 	type Deps,
+	type ExitStatus,
 } from './localup.js';
+export {
+	lockPidAlive,
+	processStartTime,
+	systemLockPidAlive,
+	type PidProbe,
+} from './liveness.js';
