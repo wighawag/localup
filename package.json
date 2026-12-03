@@ -1,6 +1,6 @@
 {
 	"name": "localup",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Per-checkout local dev environments: ports, a session name, a lock and state generations, written to one env file and never exported",
 	"license": "AGPL-3.0-only",
 	"repository": {
